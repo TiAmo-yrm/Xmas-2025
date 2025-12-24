@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>🎄 圣诞快乐</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: "Microsoft YaHei", sans-serif; }
+        #info {
+            position: absolute; top: 10px; width: 100%;
+            text-align: center; color: rgba(255,255,255,0.6);
+            z-index: 90; pointer-events: none; user-select: none;
+            font-size: 14px; text-shadow: 1px 1px 2px black;
+        }
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.92); z-index: 100;
+            display: flex; justify-content: center; align-items: center; flex-direction: column;
+            color: white; transition: opacity 0.8s; padding: 20px; box-sizing: border-box; text-align: center;
+        }
+        h1 { font-family: "STXingkai", "KaiTi", serif; font-size: 36px; margin-bottom: 10px; color: #d4af37; }
+        #startButton {
+            padding: 12px 35px; font-size: 18px; cursor: pointer; margin-top: 30px;
+            background: linear-gradient(45deg, #c0392b, #8e44ad);
+            border: none; color: white; border-radius: 50px;
+            box-shadow: 0 0 20px rgba(255,0,0,0.4);
+            font-family: sans-serif; -webkit-tap-highlight-color: transparent;
+        }
+        #video-container {
+            position: absolute; bottom: 10px; right: 10px;
+            width: 120px; height: 90px; /* 手机上改小一点 */
+            border: 1px solid rgba(255,255,255,0.2); border-radius: 8px;
+            overflow: hidden; z-index: 95; opacity: 0.7;
+            transform: scaleX(-1); display: none;
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        #loading-text { margin-top: 15px; color: #888; font-size: 12px; }
+        .gesture-hint { color: #f1c40f; font-weight: bold; }
+        /* 竖屏提示 */
+        @media screen and (orientation: portrait) {
+            #info { top: 15%; font-size: 16px; width: 90%; left: 5%; }
+        }
+    </style>
+</head>
+<body>
+
+    <audio id="bgm" loop crossorigin="anonymous" playsinline>
+        <source src="T.R.Y-We Wish You A Merry Christmas.mp3" type="audio/mpeg">
+    </audio>
+
+    <div id="overlay">
+        <h1>🎄 圣诞惊喜</h1>
+        <div id="loading-text">正在初始化 AI 引擎 (0%)...</div>
+        <button id="startButton" disabled>资源加载中...</button>
+        <p style="margin-top:20px; font-size:12px; color:#666">建议将手机横屏或固定放置<br>以获得最佳手势体验</p>
+    </div>
+
+    <div id="info">
+        <p>👋 左右=旋转 | 👆 上下=缩放 <br> <span class="gesture-hint">🖐 张开手掌=查看祝福</span></p>
+    </div>
+
+    <div id="video-container">
+        <video class="input_video" playsinline webkit-playsinline></video>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js"></script>
+
+<script>
+    // --- 0. 手机适配检测 ---
+    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
+    // 手机端减少粒子数量以防卡顿，电脑端保持高质量
+    const PARTICLE_COUNT = isMobile ? 10000 : 22000;
+    const CAMERA_WIDTH = isMobile ? 240 : 320; // 降低手机摄像头分辨率处理
+    const CAMERA_HEIGHT = isMobile ? 180 : 240;
+
+    let cameraUtils = null;
+    const startButton = document.getElementById('startButton');
+    const overlay = document.getElementById('overlay');
+    const videoContainer = document.getElementById('video-container');
+    const bgm = document.getElementById('bgm');
+    const loadingText = document.getElementById('loading-text');
+
+    // --- 1. Three.js 场景 ---
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x000000, 0.04);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    // 手机竖屏时，把摄像机拉远一点，否则树显示不全
+    camera.position.set(0, 2.5, isMobile && window.innerHeight > window.innerWidth ? 9 : 7);
+    camera.lookAt(0, 2, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    // --- 2. 字体纹理 ---
+    function createTextTexture(text) {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = 1024; canvas.height = 512;
+        const fontStack = '"STXingkai", "HuawenXingkai", "LiSu", "KaiTi", "YouYuan", sans-serif';
+        ctx.font = `bold 180px ${fontStack}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const gradient = ctx.createLinearGradient(0, 100, 0, 400);
+        gradient.addColorStop(0, '#fff5c3'); gradient.addColorStop(0.5, '#fdb931'); gradient.addColorStop(1, '#9f7928');
+        ctx.fillStyle = gradient;
+        ctx.shadowColor = '#d35400'; ctx.shadowBlur = 25;
+        ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+        ctx.lineWidth = 3; ctx.strokeStyle = '#ffecd2'; ctx.shadowBlur = 0;
+        ctx.strokeText(text, canvas.width / 2, canvas.height / 2);
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.needsUpdate = true;
+        return texture;
+    }
+
+    const textTexture = createTextTexture("莉莉圣诞快乐");
+    const textGeo = new THREE.PlaneGeometry(5, 2.5);
+    const textMat = new THREE.MeshBasicMaterial({ map: textTexture, side: THREE.DoubleSide, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+    const textMesh = new THREE.Mesh(textGeo, textMat);
+    textMesh.position.set(0, 2.5, 0);
+    scene.add(textMesh);
+
+    // --- 3. 粒子系统 ---
+    let basePositionsAttribute, explosionDirectionsAttribute;
+
+    function createParticleTree() {
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const basePositions = new Float32Array(PARTICLE_COUNT * 3);
+        const explosionDirs = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+        const sizes = new Float32Array(PARTICLE_COUNT);
+
+        const colorGreen = new THREE.Color(0x00ff00);
+        const colorDarkGreen = new THREE.Color(0x004400);
+        const ornamentColors = [new THREE.Color(0xff0000), new THREE.Color(0xffff00), new THREE.Color(0x3498db), new THREE.Color(0xffffff)];
+        const treeCenter = new THREE.Vector3(0, 2.5, 0);
+        const tempVec = new THREE.Vector3();
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            let hNorm = Math.pow(Math.random(), 0.7);
+            const treeHeight = 6.0;
+            const maxBaseRadius = 2.2;
+            let x, y, z, r, g, b, size;
+
+            if (hNorm < 0.04) {
+                const trunkRadius = 0.35 * Math.random();
+                const theta = Math.random() * Math.PI * 2;
+                x = trunkRadius * Math.cos(theta); z = trunkRadius * Math.sin(theta); y = hNorm * treeHeight;
+                r = 0.4; g = 0.2; b = 0.05; size = 0.06;
+            } else {
+                const currentMaxR = maxBaseRadius * (1 - hNorm);
+                const radius = Math.sqrt(Math.random()) * currentMaxR;
+                const theta = Math.random() * Math.PI * 2;
+                x = radius * Math.cos(theta); z = radius * Math.sin(theta); y = hNorm * treeHeight;
+
+                if (Math.random() > 0.94) {
+                    const c = ornamentColors[Math.floor(Math.random() * ornamentColors.length)];
+                    r = c.r; g = c.g; b = c.b; size = Math.random() * 0.12 + 0.06;
+                } else {
+                    const mixColor = colorDarkGreen.clone().lerp(colorGreen, hNorm);
+                    r = mixColor.r * (0.6+Math.random()*0.4); g = mixColor.g * (0.6+Math.random()*0.4); b = mixColor.b * (0.6+Math.random()*0.4);
+                    size = Math.random() * 0.07 + 0.02;
+                }
+            }
+            positions[i3] = basePositions[i3] = x;
+            positions[i3+1] = basePositions[i3+1] = y;
+            positions[i3+2] = basePositions[i3+2] = z;
+            tempVec.set(x, y, z).sub(treeCenter).normalize();
+            explosionDirs[i3] = tempVec.x + (Math.random()-0.5)*0.6;
+            explosionDirs[i3+1] = tempVec.y + (Math.random()-0.5)*0.6;
+            explosionDirs[i3+2] = tempVec.z + (Math.random()-0.5)*0.6;
+            colors[i3] = r; colors[i3+1] = g; colors[i3+2] = b;
+            sizes[i] = size;
+        }
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+        basePositionsAttribute = basePositions;
+        explosionDirectionsAttribute = explosionDirs;
+        const material = new THREE.PointsMaterial({ size: 0.1, vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.9, sizeAttenuation: true, depthWrite: false });
+        const treeSystem = new THREE.Points(geometry, material);
+        treeSystem.position.y = -1.8;
+        return treeSystem;
+    }
+
+    const treeGroup = new THREE.Group();
+    treeGroup.add(createParticleTree());
+    scene.add(treeGroup);
+
+    const starMesh = new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffffaa, transparent:true, opacity: 0.8, blending: THREE.AdditiveBlending }));
+    starMesh.position.set(0, 4.3, 0);
+    treeGroup.add(starMesh);
+
+    const gridHelper = new THREE.GridHelper(30, 30, 0x333333, 0x111111);
+    gridHelper.position.y = -1.8;
+    scene.add(gridHelper);
+
+    // --- 4. 手势识别 ---
+    const videoElement = document.getElementsByClassName('input_video')[0];
+    let targetRotationY = 0, targetScale = 1, isExploded = false, isHandsSetup = false;
+
+    function onResults(results) {
+        if (!isHandsSetup) {
+            loadingText.innerText = "✨ 准备就绪";
+            startButton.innerText = "开启惊喜 (点击)";
+            startButton.disabled = false;
+            isHandsSetup = true;
+        }
+        isExploded = false;
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            const palmX = landmarks[9].x; const palmY = landmarks[9].y;
+            targetRotationY = (palmX - 0.5) * 4 * Math.PI;
+            targetScale = Math.max(0.4, Math.min(2.2, 1.5 - (palmY * 1.2)));
+            const fingertips = [4, 8, 12, 16, 20];
+            let totalDistance = 0;
+            const palmCenter = new THREE.Vector2(landmarks[9].x, landmarks[9].y);
+            for (let i of fingertips) totalDistance += new THREE.Vector2(landmarks[i].x, landmarks[i].y).distanceTo(palmCenter);
+            if ((totalDistance / 5) > 0.13) isExploded = true;
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: isMobile ? 0 : 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    hands.onResults(onResults);
+
+    startButton.addEventListener('click', () => {
+        if (!isHandsSetup) return;
+        bgm.volume = 0.5; bgm.play().catch(()=>{});
+        overlay.style.opacity = 0;
+        setTimeout(() => { overlay.style.display = 'none'; }, 800);
+        videoContainer.style.display = 'block';
+        if (!cameraUtils) {
+             cameraUtils = new Camera(videoElement, {
+                 onFrame: async () => { await hands.send({image: videoElement}); },
+                 width: CAMERA_WIDTH, height: CAMERA_HEIGHT,
+                 facingMode: "user" // 强制使用前置摄像头
+             });
+            cameraUtils.start();
+        }
+    });
+
+    const clock = new THREE.Clock();
+    const explosionForce = 8.0, transitionSpeed = 0.06;
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const elapsedTime = clock.getElapsedTime();
+        treeGroup.rotation.y += (targetRotationY - treeGroup.rotation.y) * transitionSpeed;
+        const currentScale = treeGroup.scale.x;
+        treeGroup.scale.setScalar(currentScale + (targetScale - currentScale) * transitionSpeed);
+        if(!isExploded) treeGroup.rotation.y += 0.003;
+
+        const positions = treeGroup.children[0].geometry.attributes.position.array;
+        const basePos = basePositionsAttribute;
+        const dirs = explosionDirectionsAttribute;
+        for(let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            let cx = positions[i3], cy = positions[i3+1], cz = positions[i3+2];
+            let tx, ty, tz;
+            if (isExploded) {
+                tx = basePos[i3] + dirs[i3] * explosionForce; ty = basePos[i3+1] + dirs[i3+1] * explosionForce * 0.5; tz = basePos[i3+2] + dirs[i3+2] * explosionForce;
+            } else { tx = basePos[i3]; ty = basePos[i3+1]; tz = basePos[i3+2]; }
+            positions[i3] += (tx - cx) * transitionSpeed; positions[i3+1] += (ty - cy) * transitionSpeed; positions[i3+2] += (tz - cz) * transitionSpeed;
+        }
+        treeGroup.children[0].geometry.attributes.position.needsUpdate = true;
+        const targetOpacity = isExploded ? 1.0 : 0.0;
+        textMesh.material.opacity += (targetOpacity - textMesh.material.opacity) * transitionSpeed * 2;
+        if (isExploded) textMesh.scale.setScalar(1 + Math.sin(elapsedTime * 3) * 0.03);
+        starMesh.material.opacity = 1.0 - textMesh.material.opacity;
+        starMesh.scale.setScalar(1 + Math.sin(elapsedTime*4)*0.2);
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        // 重新检查是否需要调整相机位置
+        camera.position.z = (window.innerWidth < 600) ? 9 : 7;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    loadingText.innerText = "正在连接 AI (手机首次加载约需10秒)...";
+    cameraUtils = new Camera(videoElement, { onFrame: async () => { await hands.send({image: videoElement}); }, width: CAMERA_WIDTH, height: CAMERA_HEIGHT });
+    cameraUtils.start();
+    animate();
+</script>
+</body>
+</html>
